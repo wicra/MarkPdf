@@ -107,145 +107,9 @@ h2 { page-break-before: auto; }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-/**
- * Détecte et restructure la page de garde et le sommaire.
- *
- * Règles :
- * 1. Si le document a un <h1> ET au moins un <h2>, le contenu avant le 1er <h2>
- *    (= h1 + éventuels sous-titres/paragraphes courts + éventuel hr) constitue
- *    la page de garde → séparée par un saut de page.
- * 2. Si, juste après la page de garde (ou juste après le premier <h2>), on trouve
- *    un bloc qui ressemble à un sommaire (ul/ol dont les items contiennent
- *    principalement des liens <a href="#...">), ce sommaire est isolé sur sa propre
- *    page également → le contenu réel commence après.
- *
- * Retourne le HTML body restructuré avec les classes pdf-cover-page,
- * pdf-toc-page (optionnel) et pdf-body-start.
- */
-function injectCoverPage(bodyHtml) {
-    const hasH1 = /<h1[\s>]/i.test(bodyHtml);
-    const hasH2 = /<h2[\s>]/i.test(bodyHtml);
-
-    if (!hasH1 || !hasH2) {
-        // Pas de structure titre + contenu → pas de page de garde
-        return bodyHtml;
-    }
-
-    // ── Étape 1 : isoler le bloc de couverture (avant le 1er <h2>) ───────────
-    const firstH2Match = bodyHtml.match(/<h2[\s>]/i);
-    if (!firstH2Match) return bodyHtml;
-
-    const h2Idx      = bodyHtml.indexOf(firstH2Match[0]);
-    const coverBlock = bodyHtml.slice(0, h2Idx).trimEnd();
-    let   remainder  = bodyHtml.slice(h2Idx);
-
-    if (!coverBlock.trim()) return bodyHtml;
-
-    // ── Étape 2 : détecter un sommaire au début du reste ─────────────────────
-    // Un sommaire est : un <h2> dont le texte ressemble à "Sommaire", "Table des matières",
-    // "Contents", "Index" (insensible à la casse), suivi d'un <ul> ou <ol>
-    // OU : directement un <ul>/<ol> dont au moins 60% des <li> contiennent <a href="#.
-    let tocBlock = '';
-    let bodyBlock = remainder;
-
-    // Cas A : h2 de type "Sommaire / Table des matières / Contents" suivi d'une liste
-    const tocHeadingPattern = /<h2[^>]*>[\s\S]*?(sommaire|table\s+des\s+mati[eè]res|contents?|index|toc)[\s\S]*?<\/h2>\s*(<[uo]l[\s>][\s\S]*?<\/[uo]l>)/i;
-    const tocHeadingMatch = remainder.match(tocHeadingPattern);
-
-    if (tocHeadingMatch && remainder.indexOf(tocHeadingMatch[0]) < 400) {
-        // Le sommaire est au tout début du reste → on l'isole sur sa propre page
-        const tocEnd = remainder.indexOf(tocHeadingMatch[0]) + tocHeadingMatch[0].length;
-        tocBlock  = remainder.slice(0, tocEnd).trimEnd();
-        bodyBlock = remainder.slice(tocEnd);
-    } else {
-        // Cas B : ul/ol au tout début du reste (avant tout h2 de contenu substantiel)
-        // contenant au moins 60% de liens internes (#ancre)
-        const earlyListMatch = remainder.match(/^(\s*<[uo]l[\s>][\s\S]*?<\/[uo]l>)/i);
-        if (earlyListMatch) {
-            const listHtml = earlyListMatch[1];
-            const totalItems = (listHtml.match(/<li[\s>]/gi) || []).length;
-            const anchorItems = (listHtml.match(/<a\s[^>]*href=["']#/gi) || []).length;
-            if (totalItems > 0 && anchorItems / totalItems >= 0.6) {
-                tocBlock  = listHtml.trimEnd();
-                bodyBlock = remainder.slice(earlyListMatch[0].length);
-            }
-        }
-    }
-
-    // ── Étape 3 : assembler avec les classes appropriées ─────────────────────
-    if (tocBlock) {
-        return [
-            `<div class="pdf-cover-page">${coverBlock}</div>`,
-            `<div class="pdf-toc-page">${tocBlock}</div>`,
-            `<div class="pdf-body-start">${bodyBlock}</div>`,
-        ].join('\n');
-    }
-
-    return [
-        `<div class="pdf-cover-page">${coverBlock}</div>`,
-        `<div class="pdf-body-start">${remainder}</div>`,
-    ].join('\n');
-}
-
-/**
- * CSS additionnel pour la page de garde, le sommaire et les sauts de page intelligents.
- * Injecté systématiquement dans le PDF (pas dans l'aperçu).
- */
-const COVER_PAGE_CSS = `
-/* ── Page de garde ─────────────────────────────────────────────────── */
-.pdf-cover-page {
-    break-after: page;
-    page-break-after: always;
-    min-height: 60vh;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-}
-.pdf-cover-page h1 {
-    margin-top: 0;
-}
-
-/* ── Sommaire isolé sur sa propre page ──────────────────────────────── */
-.pdf-toc-page {
-    break-after: page;
-    page-break-after: always;
-    break-before: auto;
-    page-break-before: auto;
-}
-
-.pdf-body-start {
-    break-before: auto;
-    page-break-before: auto;
-}
-
-/* ── Sauts de page intelligents pour les schémas ───────────────────── */
-/*
- * Par défaut : pas de saut forcé avant les schémas.
- * Le script JS inline mesure l'espace disponible APRÈS rendu Mermaid
- * et n'ajoute force-new-page QUE si le schéma ne tient vraiment pas.
- */
-.mermaid {
-    break-before: auto !important;
-    page-break-before: auto !important;
-    break-inside: avoid;
-    page-break-inside: avoid;
-}
-/*
- * Ajouté dynamiquement par JS : le schéma ne tient pas sur la page courante
- * mais tiendrait sur une page entière → saut justifié.
- */
-.mermaid.force-new-page {
-    break-before: always !important;
-    page-break-before: always !important;
-}
-`;
-
 function buildHtml(bodyHtml, title, templateCss, customCss, mermaidTheme = 'default', mermaidThemeVariables = null, mermaidVersion = '11') {
     const activeTemplateCss = templateCss || PDF_STYLE;
     const themeVarsString = mermaidThemeVariables ? JSON.stringify(mermaidThemeVariables) : 'null';
-
-    // Restructuration pour page de garde si h1 + h2 détectés
-    const structuredBodyHtml = injectCoverPage(bodyHtml);
 
     return `<!DOCTYPE html>
 <html lang="fr">
@@ -254,23 +118,19 @@ function buildHtml(bodyHtml, title, templateCss, customCss, mermaidTheme = 'defa
     <title>${title}</title>
     <style>${activeTemplateCss}</style>
     <style>${customCss || ''}</style>
-    <style>${COVER_PAGE_CSS}</style>
 </head>
 <body>
-${structuredBodyHtml}
+${bodyHtml}
 <script src="https://cdn.jsdelivr.net/npm/mermaid@${mermaidVersion}/dist/mermaid.min.js"></script>
 <script>
-    // ── 1. Convertir les blocs pre>code.language-mermaid en div.mermaid ──
     document.querySelectorAll('pre code.language-mermaid').forEach(function(el) {
         var div = document.createElement('div');
         div.className = 'mermaid';
         div.textContent = el.textContent;
         el.closest('pre').replaceWith(div);
     });
-
-    // ── 2. Initialiser Mermaid ────────────────────────────────────────────
     const mermaidConfig = {
-        startOnLoad: false,
+        startOnLoad: true,
         theme: '${mermaidTheme}',
         securityLevel: 'loose',
         flowchart: { useMaxWidth: true, htmlLabels: true },
@@ -281,66 +141,6 @@ ${structuredBodyHtml}
         mermaidConfig.themeVariables = themeVars;
     }
     mermaid.initialize(mermaidConfig);
-
-    // ── 3. Après rendu Mermaid : sauts de page intelligents ───────────────
-    //
-    // Problème historique : l'ancienne implémentation utilisait
-    // getBoundingClientRect().top, qui est RELATIF AU VIEWPORT (≤ 800px dans
-    // Puppeteer headless). Pour un document long, cette valeur oscille entre
-    // 0 et ~800px et ne reflète PAS la position absolue dans la page imprimée.
-    // Résultat : un schéma qui tenait sur la page courante était quand même
-    // repoussé car posInPage était calculé de façon erronée.
-    //
-    // Fix : on utilise el.offsetTop (position absolue depuis le haut du document)
-    // combiné avec la hauteur de page CSS en pixels pour calculer correctement
-    // la position dans la page imprimée.
-    //
-    // Hauteur de page utile A4 à 96dpi :
-    //   (297mm - 20mm haut - 20mm bas) * (96px / 25.4mm) = 257mm * 3.78 ≈ 971px
-    // On ajoute une marge de sécurité pour header/footer Puppeteer.
-    const PAGE_HEIGHT_PX   = 971;
-    const SAFETY_MARGIN_PX = 80; // marge confortable (header+footer+blanc)
-
-    mermaid.run({ querySelector: '.mermaid' }).then(function() {
-        var diagrams = document.querySelectorAll('.mermaid');
-        diagrams.forEach(function(el) {
-            // offsetTop = position absolue du haut de l'élément dans le document entier
-            var elTop    = el.offsetTop;
-            var elHeight = el.offsetHeight;
-
-            // Position du bas de l'élément dans sa page imprimée
-            var posInPage  = elTop % PAGE_HEIGHT_PX;      // position du HAUT dans la page
-            var bottomInPage = posInPage + elHeight;      // position du BAS dans la page
-
-            // Espace restant sur la page courante (sous le haut du schéma)
-            var spaceLeft = PAGE_HEIGHT_PX - posInPage - SAFETY_MARGIN_PX;
-
-            console.log('[SmartBreak] diagram offsetTop=' + Math.round(elTop) +
-                'px, h=' + Math.round(elHeight) +
-                'px, posInPage=' + Math.round(posInPage) +
-                'px, spaceLeft=' + Math.round(spaceLeft) + 'px');
-
-            if (elHeight > spaceLeft && elHeight <= PAGE_HEIGHT_PX - SAFETY_MARGIN_PX) {
-                // Le schéma ne tient PAS dans l'espace restant, MAIS tiendrait sur
-                // une page entière → saut de page justifié, on évite le grand blanc.
-                el.classList.add('force-new-page');
-                console.log('[SmartBreak] → force-new-page (ne tient pas, h=' +
-                    Math.round(elHeight) + ' > spaceLeft=' + Math.round(spaceLeft) + ')');
-            } else {
-                // Soit le schéma tient dans l'espace restant → on le laisse en place.
-                // Soit il est trop grand pour tenir même sur une page entière
-                // → break-inside:avoid gère la coupure au mieux.
-                el.classList.remove('force-new-page');
-                if (elHeight <= spaceLeft) {
-                    console.log('[SmartBreak] → tient sur la page courante, laissé en place');
-                } else {
-                    console.log('[SmartBreak] → schéma trop grand pour une page, break-inside gérera');
-                }
-            }
-        });
-    }).catch(function(e) {
-        console.warn('[SmartBreak] mermaid.run error:', e);
-    });
 </script>
 </body>
 </html>`;
@@ -657,10 +457,7 @@ app.post('/api/generate', async (req, res) => {
                 console.warn('Timeout lors du rendu Mermaid, poursuite de la génération:', mermaidErr.message);
             }
 
-            // Délai supplémentaire pour laisser le script smart-break (mermaid.run().then(...))
-            // terminer ses mesures et appliquer les classes force-new-page avant la capture PDF.
-            // 600ms → 1200ms pour couvrir les documents avec nombreux schémas.
-            await new Promise(r => setTimeout(r, 1200));
+            await new Promise(r => setTimeout(r, 600));
             logMemory('Before PDF Generation');
 
             console.log('Génération du PDF...');

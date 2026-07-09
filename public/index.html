@@ -2894,25 +2894,6 @@ Vous pouvez également faire référence à des images locales :
     </style>
     <style id="template-style"></style>
     <style id="custom-style"></style>
-    <style>
-      /* Séparateur visuel page de garde dans la preview (simulé par bordure) */
-      .pdf-cover-page {
-        border-bottom: 2px dashed #cbd5e1;
-        padding-bottom: 24px;
-        margin-bottom: 32px;
-        position: relative;
-      }
-      .pdf-cover-page::after {
-        content: '— Saut de page (page de garde) —';
-        display: block;
-        text-align: center;
-        font-size: 10px;
-        color: #94a3b8;
-        letter-spacing: 0.05em;
-        margin-top: 8px;
-        font-style: italic;
-      }
-    </style>
 </head>
 <body>
     <div id="render-content"></div>
@@ -2932,29 +2913,37 @@ Vous pouvez également faire référence à des images locales :
 </html>`);
         doc.close();
 
-        // ── Intercepter les clics sur les liens depuis la page PARENTE ────────
-        // Les liens <a target="_blank"> dans une iframe peuvent être bloqués par
-        // Chrome comme "popup non sollicité" car le contexte de confiance (trusted
-        // click) est perdu dans l'iframe. En écoutant depuis la page parente et en
-        // appelant window.open() ici, on reste dans un trusted context.
-        previewIframe.addEventListener('load', function attachLinkInterceptor() {
-          try {
-            const iDoc = previewIframe.contentDocument;
-            if (!iDoc) return;
-            iDoc.addEventListener('click', function(e) {
-              const anchor = e.target.closest('a[href]');
-              if (!anchor) return;
-              const href = anchor.getAttribute('href');
-              if (!href || href.startsWith('#')) return; // ancre interne → navigation normale
-              e.preventDefault();
-              window.open(href, '_blank', 'noopener,noreferrer');
-            });
-          } catch (err) {
-            // cross-origin ou iframe non encore chargée
-          }
-        });
+        // Attacher l'intercepteur de clics directement (le load event est déjà passé
+        // après doc.write/doc.close — il ne se déclenchera plus jamais)
+        attachIframeLinkInterceptor();
       } catch (e) {
         console.error("Erreur lors de l'initialisation de l'iframe :", e);
+      }
+    }
+
+    // Intercepte tous les clics sur <a href> dans l'iframe depuis la page PARENTE.
+    // Nécessaire car window.open() dans une iframe perd le "trusted click context"
+    // et Chrome le bloque comme popup non sollicité.
+    function attachIframeLinkInterceptor() {
+      try {
+        const iDoc = previewIframe.contentDocument;
+        if (!iDoc) return;
+        // Retirer l'ancien listener pour éviter les doublons
+        if (iDoc._linkInterceptor) {
+          iDoc.removeEventListener('click', iDoc._linkInterceptor);
+        }
+        iDoc._linkInterceptor = function(e) {
+          const anchor = e.target.closest('a[href]');
+          if (!anchor) return;
+          const href = anchor.getAttribute('href');
+          if (!href || href.startsWith('#')) return;
+          e.preventDefault();
+          e.stopPropagation();
+          window.open(href, '_blank', 'noopener,noreferrer');
+        };
+        iDoc.addEventListener('click', iDoc._linkInterceptor);
+      } catch (err) {
+        // cross-origin ou iframe non chargée
       }
     }
 
@@ -3187,6 +3176,10 @@ Vous pouvez également faire référence à des images locales :
         if (contentDiv) {
           contentDiv.innerHTML = html;
         }
+
+        // Ré-attacher l'intercepteur de clics après chaque injection de contenu
+        // (le DOM de l'iframe est remplacé mais le listener doit rester actif)
+        attachIframeLinkInterceptor();
 
         updateIframeStyles();
 
