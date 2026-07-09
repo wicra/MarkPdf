@@ -450,8 +450,41 @@ function processQueue() {
         });
 }
 
+// ─── PDF Preview Store ────────────────────────────────────────────────────────
+// Stocke temporairement les PDFs générés en mémoire pour les servir via une URL
+// HTTP avec Content-Disposition:inline (nécessaire pour les liens cliquables dans
+// le viewer PDF de Chrome — les liens sont bloqués dans les PDFs file:// et blob:)
+const pdfPreviewStore = new Map(); // id → { buffer, filename, expiresAt }
+const PDF_PREVIEW_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+function storePdfPreview(pdfBuffer, filename) {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+    const expiresAt = Date.now() + PDF_PREVIEW_TTL_MS;
+    pdfPreviewStore.set(id, { buffer: pdfBuffer, filename, expiresAt });
+    // Nettoyage des entrées expirées
+    for (const [k, v] of pdfPreviewStore) {
+        if (v.expiresAt < Date.now()) pdfPreviewStore.delete(k);
+    }
+    return id;
+}
+
 // ─── Routes ───────────────────────────────────────────────────────────────────
 app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
+
+// Sert le PDF inline (liens cliquables dans le viewer Chrome)
+app.get('/api/pdf-preview/:id', (req, res) => {
+    const entry = pdfPreviewStore.get(req.params.id);
+    if (!entry || entry.expiresAt < Date.now()) {
+        pdfPreviewStore.delete(req.params.id);
+        return res.status(404).json({ error: 'PDF expiré ou introuvable. Régénérez le document.' });
+    }
+    res.setHeader('Content-Type', 'application/pdf');
+    // inline = le navigateur l'affiche dans le viewer PDF avec liens actifs
+    res.setHeader('Content-Disposition', `inline; filename="${entry.filename}.pdf"`);
+    res.setHeader('Content-Length', entry.buffer.length);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(entry.buffer);
+});
 app.get('/api/ai-status', (_req, res) => res.json({ available: !!process.env.OPENROUTER_API_KEY }));
 
 // ─── AI Layout Optimizer — proxy OpenRouter (modèles gratuits) ───────────────
@@ -673,10 +706,13 @@ app.post('/api/generate', async (req, res) => {
     // Lancer la tâche via la file d'attente
     enqueuePdfGeneration(generationTask)
         .then(({ pdfBuffer, safeFilename }) => {
+            // Stocker pour la route /api/pdf-preview/:id (liens actifs dans Chrome)
+            const previewId = storePdfPreview(pdfBuffer, safeFilename);
             res.setHeader('Content-Type', 'application/pdf');
             res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}.pdf"`);
             res.setHeader('Content-Length', pdfBuffer.length);
-            console.log('Envoi du PDF au client...');
+            res.setHeader('X-PDF-Preview-Id', previewId); // ID pour l'ouverture inline
+            console.log('Envoi du PDF au client, previewId:', previewId);
             res.send(pdfBuffer);
         })
         .catch((err) => {
