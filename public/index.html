@@ -2891,6 +2891,25 @@ Vous pouvez également faire référence à des images locales :
     </style>
     <style id="template-style"></style>
     <style id="custom-style"></style>
+    <style>
+      /* Séparateur visuel page de garde dans la preview (simulé par bordure) */
+      .pdf-cover-page {
+        border-bottom: 2px dashed #cbd5e1;
+        padding-bottom: 24px;
+        margin-bottom: 32px;
+        position: relative;
+      }
+      .pdf-cover-page::after {
+        content: '— Saut de page (page de garde) —';
+        display: block;
+        text-align: center;
+        font-size: 10px;
+        color: #94a3b8;
+        letter-spacing: 0.05em;
+        margin-top: 8px;
+        font-style: italic;
+      }
+    </style>
 </head>
 <body>
     <div id="render-content"></div>
