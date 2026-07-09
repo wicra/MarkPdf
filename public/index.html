@@ -2931,6 +2931,28 @@ Vous pouvez également faire référence à des images locales :
 </body>
 </html>`);
         doc.close();
+
+        // ── Intercepter les clics sur les liens depuis la page PARENTE ────────
+        // Les liens <a target="_blank"> dans une iframe peuvent être bloqués par
+        // Chrome comme "popup non sollicité" car le contexte de confiance (trusted
+        // click) est perdu dans l'iframe. En écoutant depuis la page parente et en
+        // appelant window.open() ici, on reste dans un trusted context.
+        previewIframe.addEventListener('load', function attachLinkInterceptor() {
+          try {
+            const iDoc = previewIframe.contentDocument;
+            if (!iDoc) return;
+            iDoc.addEventListener('click', function(e) {
+              const anchor = e.target.closest('a[href]');
+              if (!anchor) return;
+              const href = anchor.getAttribute('href');
+              if (!href || href.startsWith('#')) return; // ancre interne → navigation normale
+              e.preventDefault();
+              window.open(href, '_blank', 'noopener,noreferrer');
+            });
+          } catch (err) {
+            // cross-origin ou iframe non encore chargée
+          }
+        });
       } catch (e) {
         console.error("Erreur lors de l'initialisation de l'iframe :", e);
       }
@@ -3408,21 +3430,30 @@ Vous pouvez également faire référence à des images locales :
           return;
         }
 
+        // Récupérer l'ID de prévisualisation avant de consommer le body
+        const previewId = response.headers.get('X-PDF-Preview-Id');
+
         const blob = await response.blob();
         if (blob.size < 100) {
           showToast('Le PDF généré semble vide ou invalide.', 'error');
           return;
         }
 
-        const url = URL.createObjectURL(blob);
         if (openInTab) {
-          // Ouvre le PDF dans un nouvel onglet → les liens sont cliquables
-          // directement dans le viewer PDF du navigateur
-          window.open(url, '_blank');
-          // Ne pas révoquer immédiatement : l'onglet a besoin de l'URL
-          setTimeout(() => URL.revokeObjectURL(url), 60000);
-          showToast('PDF ouvert dans un nouvel onglet.', 'success');
+          // Ouvrir via /api/pdf-preview/:id (Content-Disposition:inline)
+          // → les liens sont cliquables dans le viewer PDF de Chrome/Firefox
+          // Les PDFs blob: et file:// ont leurs liens bloqués par Chrome depuis v105.
+          if (previewId) {
+            window.open(`/api/pdf-preview/${previewId}`, '_blank');
+          } else {
+            // Fallback blob si pas d'ID (ne devrait pas arriver)
+            const url = URL.createObjectURL(blob);
+            window.open(url, '_blank');
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
+          }
+          showToast('PDF ouvert dans un nouvel onglet — liens cliquables.', 'success');
         } else {
+          const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;
           a.download = `${currentFilename}.pdf`;
