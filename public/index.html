@@ -1437,7 +1437,11 @@
       </div>
       <div class="modal-footer">
         <button class="btn btn-secondary" id="modal-cancel-btn">Annuler</button>
-        <button class="btn btn-primary" id="modal-confirm-btn">Générer & Télécharger</button>
+        <button class="btn btn-secondary" id="modal-preview-btn" title="Ouvrir le PDF dans un onglet (liens cliquables)">
+          <svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" style="margin-right:4px;vertical-align:-1px"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          Ouvrir dans l'onglet
+        </button>
+        <button class="btn btn-primary" id="modal-confirm-btn">Télécharger le PDF</button>
       </div>
     </div>
   </div>
@@ -1697,8 +1701,9 @@
     const modalFilenameInput = document.getElementById('modal-filename-input');
     const modalHeaderFooter = document.getElementById('modal-header-footer');
     const modalCloseX     = document.getElementById('modal-close-x');
-    const modalCancelBtn  = document.getElementById('modal-cancel-btn');
-    const modalConfirmBtn = document.getElementById('modal-confirm-btn');
+    const modalCancelBtn   = document.getElementById('modal-cancel-btn');
+    const modalPreviewBtn  = document.getElementById('modal-preview-btn');
+    const modalConfirmBtn  = document.getElementById('modal-confirm-btn');
 
     // PNG Export Modal elements
     const pngExportModal          = document.getElementById('png-export-modal');
@@ -1973,7 +1978,7 @@ blockquote {
 ul, ol { padding-left: 22px; margin-bottom: 12px; }
 li { margin-bottom: 4px; }
 hr { border: none; border-top: 2px solid #e2e8f0; margin: 28px 0; }
-a { color: #4a90d9; text-decoration: none; }
+a { color: #4a90d9; text-decoration: underline; text-underline-offset: 2px; }
 img { max-width: 100%; height: auto; }
 .mermaid {
     display: flex;
@@ -2146,8 +2151,7 @@ blockquote {
 ul, ol { padding-left: 20px; margin-bottom: 14px; }
 li { margin-bottom: 6px; }
 hr { border: none; border-top: 1px solid #e6ebf1; margin: 28px 0; }
-a { color: #635bff; text-decoration: none; font-weight: 500; }
-a:hover { text-decoration: underline; }
+a { color: #635bff; text-decoration: underline; text-underline-offset: 2px; font-weight: 500; }
 img { max-width: 100%; height: auto; border-radius: 4px; }
 .mermaid {
     display: flex;
@@ -2412,8 +2416,7 @@ blockquote {
 ul, ol { padding-left: 20px; margin-bottom: 16px; }
 li { margin-bottom: 4px; }
 hr { border: none; border-top: 1px solid #d0d7de; margin: 24px 0; }
-a { color: #0969da; text-decoration: none; }
-a:hover { text-decoration: underline; }
+a { color: #0969da; text-decoration: underline; text-underline-offset: 2px; }
 img { max-width: 100%; height: auto; }
 .mermaid {
     display: flex;
@@ -3308,12 +3311,18 @@ Vous pouvez également faire référence à des images locales :
       if (e.target === exportModal) closePdfModal();
     });
 
+    modalPreviewBtn.addEventListener('click', async () => {
+      const newFilename = modalFilenameInput.value.trim() || 'document';
+      setFilename(newFilename);
+      closePdfModal();
+      await generatePdf({ openInTab: true });
+    });
+
     modalConfirmBtn.addEventListener('click', async () => {
       const newFilename = modalFilenameInput.value.trim() || 'document';
       setFilename(newFilename);
       closePdfModal();
-      
-      await generatePdf();
+      await generatePdf({ openInTab: false });
     });
 
     // ── PNG Config Modal (MermaidPNG) ─────────────────────────────────────────
@@ -3346,7 +3355,9 @@ Vous pouvez également faire référence à des images locales :
     });
 
     // ── PDF Generation Logic (incorporating base64 images) ───────────────────
-    async function generatePdf() {
+    // openInTab: true  → ouvre le PDF dans un onglet (liens cliquables visibles)
+    // openInTab: false → télécharge le PDF (comportement par défaut)
+    async function generatePdf({ openInTab = false } = {}) {
       let mdContent = editor.value.trim();
       if (!mdContent) return;
 
@@ -3404,14 +3415,23 @@ Vous pouvez également faire référence à des images locales :
         }
 
         const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${currentFilename}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        showToast('PDF téléchargé avec succès !', 'success');
+        if (openInTab) {
+          // Ouvre le PDF dans un nouvel onglet → les liens sont cliquables
+          // directement dans le viewer PDF du navigateur
+          window.open(url, '_blank');
+          // Ne pas révoquer immédiatement : l'onglet a besoin de l'URL
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+          showToast('PDF ouvert dans un nouvel onglet.', 'success');
+        } else {
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${currentFilename}.pdf`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          showToast('PDF téléchargé avec succès !', 'success');
+        }
 
       } catch (err) {
         console.error('Fetch error:', err);
