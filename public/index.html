@@ -1718,6 +1718,32 @@
     const imageCancelBtn    = document.getElementById('image-modal-cancel-btn');
     const imageConfirmBtn   = document.getElementById('image-modal-confirm-btn');
 
+    // ── Marked renderer : liens externes → target="_blank" ──────────────────
+    // Sans cela, les clics sur <a href="https://..."> naviguent dans l'iframe
+    // et restent bloqués (iframe sans navigation). On force l'ouverture dans
+    // un nouvel onglet pour tous les liens absolus (http/https).
+    (function configureMarkedRenderer() {
+      const renderer = new marked.Renderer();
+      const _link = renderer.link.bind(renderer);
+      renderer.link = function(href, title, text) {
+        // marked@9 passe parfois un objet token comme premier arg
+        if (href && typeof href === 'object') {
+          // compatibilité marked@9 : le premier arg peut être le token entier
+          const token = href;
+          href  = token.href  || '';
+          title = token.title || null;
+          text  = token.text  || token.raw || '';
+        }
+        const html = _link(href, title, text);
+        // Ajouter target="_blank" uniquement pour les liens absolus
+        if (href && /^https?:\/\//i.test(href)) {
+          return html.replace(/^<a /, '<a target="_blank" rel="noopener noreferrer" ');
+        }
+        return html;
+      };
+      marked.use({ renderer });
+    })();
+
     // ── Mermaid Styles configuration ────────────────────────────────────────
     let currentMermaidStyle = localStorage.getItem('mermaid_style') || 'default';
 

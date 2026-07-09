@@ -72,7 +72,7 @@ blockquote {
 ul, ol { padding-left: 22px; margin-bottom: 12px; }
 li { margin-bottom: 4px; }
 hr { border: none; border-top: 2px solid #e2e8f0; margin: 28px 0; }
-a { color: #4a90d9; text-decoration: none; }
+a { color: #2563eb; text-decoration: underline; text-decoration-color: #93c5fd; text-underline-offset: 2px; }
 img { max-width: 100%; height: auto; }
 /* Mermaid : border sur le SVG, pas sur le conteneur pour éviter les cadres vides */
 .mermaid {
@@ -428,6 +428,7 @@ app.post('/api/generate', async (req, res) => {
             const pdfUint8Array = await page.pdf({
                 format: 'A4',
                 printBackground: true,
+                tagged: true,   // Active les liens cliquables (<a href>) dans le PDF généré
                 margin: { top: '20mm', right: '15mm', bottom: '20mm', left: '15mm' },
                 displayHeaderFooter: !!includeHeaderFooter,
                 headerTemplate: headerTemplate || `<div style="font-size:9px;color:#999;width:100%;text-align:center;padding-top:4px;font-family:sans-serif;">${safeFilename}</div>`,
