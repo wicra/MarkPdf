@@ -9,6 +9,10 @@ const openapiSpec = require('./openapi.json');
 // Presets de style Mermaid — source unique partagée avec l'UI (public/mermaid-styles.js),
 // pour que l'API offre les mêmes styles nommés que le sélecteur de l'interface.
 const MERMAID_STYLE_PRESETS = require('./public/mermaid-styles.js');
+// Templates PDF nommés — même principe (public/pdf-templates.js), pour que
+// /api/generate puisse offrir les mêmes templates que le menu de l'interface.
+const { PDF_TEMPLATES, PDF_TEMPLATE_META } = require('./public/pdf-templates.js');
+const ALLOWED_PDF_TEMPLATES = Object.keys(PDF_TEMPLATES);
 const app = express();
 const PORT = process.env.PORT || 3000;
 
@@ -566,6 +570,17 @@ app.get('/api/mermaid/styles', (_req, res) => {
     res.json({ styles });
 });
 
+// Liste les templates PDF nommés utilisables via ?template=... dans /api/generate
+// (mêmes presets que le sélecteur de template de l'interface).
+app.get('/api/pdf-templates', (_req, res) => {
+    const templates = ALLOWED_PDF_TEMPLATES.map((id) => ({
+        id,
+        name: (PDF_TEMPLATE_META[id] && PDF_TEMPLATE_META[id].name) || id,
+        description: (PDF_TEMPLATE_META[id] && PDF_TEMPLATE_META[id].description) || '',
+    }));
+    res.json({ templates });
+});
+
 // ─── AI Layout Optimizer — proxy OpenRouter (modèles gratuits) ───────────────
 const FREE_MODELS = [
     'google/gemini-2.0-flash-exp:free',
@@ -672,7 +687,7 @@ app.post('/api/generate', async (req, res) => {
     console.log('Requête reçue pour générer un PDF');
     logMemory('Start Generation Request');
 
-    const { markdown, filename = 'document', includeHeaderFooter = true, templateCss = '', customCss = '', footerTemplate = '', headerTemplate = '', mermaidTheme = 'default', mermaidThemeVariables = null, mermaidVersion = '11' } = req.body;
+    const { markdown, filename = 'document', includeHeaderFooter = true, template = '', templateCss = '', customCss = '', footerTemplate = '', headerTemplate = '', mermaidTheme = 'default', mermaidThemeVariables = null, mermaidVersion = '11' } = req.body;
     console.log('Contenu Markdown reçu, taille:', markdown ? markdown.length : 0);
 
     if (!markdown || typeof markdown !== 'string' || markdown.trim().length === 0) {
@@ -682,6 +697,13 @@ app.post('/api/generate', async (req, res) => {
 
     // Validate mermaidVersion — only allow known safe versions
     const safeMermaidVersion = sanitizeMermaidVersion(mermaidVersion);
+
+    if (template && !ALLOWED_PDF_TEMPLATES.includes(template)) {
+        return res.status(400).json({ error: `Template "${template}" inconnu. Templates disponibles : ${ALLOWED_PDF_TEMPLATES.join(', ')}. Voir GET /api/pdf-templates.` });
+    }
+    // templateCss (CSS brut) reste prioritaire s'il est fourni explicitement ;
+    // sinon "template" sélectionne un des presets nommés de l'interface.
+    const resolvedTemplateCss = templateCss || (template ? PDF_TEMPLATES[template] : '');
 
     if (markdown.length > 5_000_000) {
         console.log('Contenu Markdown trop volumineux');
@@ -699,7 +721,7 @@ app.post('/api/generate', async (req, res) => {
 
             console.log('Conversion du Markdown en HTML...');
             const bodyHtml = marked.parse(markdown);
-            const fullHtml = buildHtml(bodyHtml, safeFilename, templateCss, customCss);
+            const fullHtml = buildHtml(bodyHtml, safeFilename, resolvedTemplateCss, customCss);
 
             const browser = await getBrowser();
             browserUsageCount++;
@@ -751,7 +773,12 @@ app.post('/api/generate', async (req, res) => {
                 margin: { top: '20mm', right: '15mm', bottom: '20mm', left: '15mm' },
                 displayHeaderFooter: !!includeHeaderFooter,
                 headerTemplate: headerTemplate || `<div style="font-size:9px;color:#999;width:100%;text-align:center;padding-top:4px;font-family:sans-serif;">${safeFilename}</div>`,
-                footerTemplate: footerTemplate || `<div style="font-size:9px;color:#999;width:100%;text-align:center;padding-bottom:4px;font-family:sans-serif;"><span class="pageNumber"></span> / <span class="totalPages"></span></div>`,
+                // Le template "wicra" a son propre pied de page dans l'UI (aligné à
+                // droite, filet fin) — reproduit ici pour que template:"wicra" via
+                // l'API donne le même rendu qu'un export fait depuis l'interface.
+                footerTemplate: footerTemplate || (template === 'wicra'
+                    ? `<div style="font-size:8px;color:#444444;width:100%;font-family:sans-serif;display:flex;flex-direction:column;align-items:flex-end;padding:0 15mm;box-sizing:border-box;"><div style="width:100%;border-top:0.5px solid #dddddd;margin-bottom:6px;"></div><div>Page <span class="pageNumber"></span></div></div>`
+                    : `<div style="font-size:9px;color:#999;width:100%;text-align:center;padding-bottom:4px;font-family:sans-serif;"><span class="pageNumber"></span> / <span class="totalPages"></span></div>`),
             });
 
             // Convertir Uint8Array en Buffer Node.js

@@ -244,7 +244,8 @@
                   "markdown": { "type": "string", "description": "Contenu Markdown source (max 5 Mo). Les blocs ```mermaid sont convertis en diagrammes.", "example": "# Titre\n\n```mermaid\nflowchart LR\nA-->B\n```" },
                   "filename": { "type": "string", "default": "document" },
                   "includeHeaderFooter": { "type": "boolean", "default": true },
-                  "templateCss": { "type": "string", "description": "CSS complet remplaçant le template PDF par défaut" },
+                  "template": { "type": "string", "enum": ["classic", "notion", "stripe", "latex", "medium", "github", "wicra"], "description": "Template PDF nommé — reprend le style complet du sélecteur de template de l'interface. Voir GET /api/pdf-templates. Ignoré si `templateCss` est fourni explicitement." },
+                  "templateCss": { "type": "string", "description": "CSS complet remplaçant le template PDF par défaut (prioritaire sur `template`)" },
                   "customCss": { "type": "string", "description": "CSS additionnel appliqué par-dessus le template" },
                   "footerTemplate": { "type": "string" },
                   "headerTemplate": { "type": "string" },
@@ -266,6 +267,37 @@
           },
           "400": { "description": "Markdown vide ou trop volumineux", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "500": { "description": "Erreur lors de la génération", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/pdf-templates": {
+      "get": {
+        "tags": ["PDF"],
+        "summary": "Lister les templates PDF nommés utilisables via le paramètre template de /api/generate",
+        "responses": {
+          "200": {
+            "description": "Liste des templates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "templates": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "string", "example": "wicra" },
+                          "name": { "type": "string", "example": "Wicra" },
+                          "description": { "type": "string", "example": "Style orange et typographie soignée" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },
