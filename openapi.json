@@ -93,6 +93,18 @@
         "in": "query",
         "description": "Mettre à \"base64\" pour recevoir un JSON avec l'image encodée en base64 au lieu du binaire brut (pratique pour la transmettre directement à un modèle multimodal).",
         "schema": { "type": "string", "enum": ["base64"] }
+      },
+      "style": {
+        "name": "style",
+        "in": "query",
+        "description": "Preset de style nommé — reprend exactement les styles du sélecteur de l'interface (thème + couleurs + fond assortis). Voir GET /api/mermaid/styles pour la liste à jour. Si fourni, prime sur `theme` ; `themeVariables` peut toujours être ajouté par-dessus pour ne surcharger que certaines couleurs. Sans `background` explicite, le fond du preset est utilisé automatiquement.",
+        "schema": { "type": "string", "enum": ["default", "classicUml", "proUml", "academicUml", "darkUml", "wicra"] }
+      },
+      "filename": {
+        "name": "filename",
+        "in": "query",
+        "description": "Nom de fichier proposé au téléchargement (sans extension — l'extension suit `format`). Défaut : \"diagram\".",
+        "schema": { "type": "string", "default": "diagram" }
       }
     }
   },
@@ -117,12 +129,14 @@
         "security": [{ "ApiKeyAuth": [] }, {}],
         "parameters": [
           { "$ref": "#/components/parameters/code" },
+          { "$ref": "#/components/parameters/style" },
           { "$ref": "#/components/parameters/theme" },
           { "$ref": "#/components/parameters/format" },
           { "$ref": "#/components/parameters/background" },
           { "$ref": "#/components/parameters/scale" },
           { "$ref": "#/components/parameters/mermaidVersion" },
           { "$ref": "#/components/parameters/themeVariables" },
+          { "$ref": "#/components/parameters/filename" },
           { "$ref": "#/components/parameters/encoding" }
         ],
         "responses": {
@@ -153,12 +167,14 @@
                 "required": ["code"],
                 "properties": {
                   "code": { "type": "string", "description": "Code source Mermaid (max 20 000 caractères)", "example": "flowchart LR\n  A[Début] --> B{Décision}\n  B -->|Oui| C[Fin]\n  B -->|Non| A" },
+                  "style": { "type": "string", "enum": ["default", "classicUml", "proUml", "academicUml", "darkUml", "wicra"], "description": "Preset nommé (mêmes styles que le sélecteur de l'interface). Voir GET /api/mermaid/styles. Prime sur `theme` ; impose aussi le fond sauf si `background` est fourni." },
                   "theme": { "type": "string", "enum": ["default", "neutral", "forest", "base", "dark"], "default": "default" },
                   "format": { "type": "string", "enum": ["png", "svg"], "default": "png" },
                   "background": { "type": "string", "default": "white", "description": "\"white\", \"transparent\", \"theme\", ou une couleur CSS" },
                   "scale": { "type": "integer", "minimum": 1, "maximum": 4, "default": 3 },
                   "mermaidVersion": { "type": "string", "enum": ["9", "10", "11"], "default": "11" },
-                  "themeVariables": { "type": "object", "description": "themeVariables Mermaid (objet JSON, pas besoin de le sérialiser en chaîne en POST)", "additionalProperties": true },
+                  "themeVariables": { "type": "object", "description": "themeVariables Mermaid (objet JSON, pas besoin de le sérialiser en chaîne en POST). Fusionné par-dessus celles du `style` si les deux sont fournis.", "additionalProperties": true },
+                  "filename": { "type": "string", "default": "diagram", "description": "Nom de fichier proposé au téléchargement (sans extension)" },
                   "encoding": { "type": "string", "enum": ["base64"] }
                 }
               }
@@ -177,6 +193,39 @@
           "400": { "description": "Paramètres invalides", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "Clé API manquante ou invalide (si MERMAID_API_KEY est configurée)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "422": { "description": "Le code Mermaid fourni n'a pas pu être rendu (syntaxe invalide)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/mermaid/styles": {
+      "get": {
+        "tags": ["Mermaid"],
+        "summary": "Lister les styles nommés utilisables via le paramètre style",
+        "description": "Renvoie les mêmes presets que le sélecteur de style de l'interface, pour permettre à un agent de les découvrir sans lire la documentation.",
+        "responses": {
+          "200": {
+            "description": "Liste des styles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "styles": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "string", "example": "wicra" },
+                          "name": { "type": "string", "example": "Wicra Orange" },
+                          "theme": { "type": "string", "example": "base" },
+                          "background": { "type": "string", "example": "#fffbf9" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },

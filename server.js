@@ -6,6 +6,9 @@ const path = require('path');
 const fs = require('fs'); // Ajout pour sauvegarder le PDF temporairement
 const swaggerUi = require('swagger-ui-express');
 const openapiSpec = require('./openapi.json');
+// Presets de style Mermaid — source unique partagée avec l'UI (public/mermaid-styles.js),
+// pour que l'API offre les mêmes styles nommés que le sélecteur de l'interface.
+const MERMAID_STYLE_PRESETS = require('./public/mermaid-styles.js');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
@@ -444,27 +447,45 @@ async function mermaidRenderHandler(req, res) {
         return res.status(400).json({ error: 'Diagramme trop volumineux (max 20 000 caractères).' });
     }
 
-    const theme = ALLOWED_MERMAID_THEMES.includes(String(src.theme)) ? String(src.theme) : 'default';
+    // "style" reprend les presets nommés du sélecteur de l'interface (mêmes
+    // couleurs/thème/fond que dans l'UI). "theme"/"themeVariables" restent
+    // disponibles pour un contrôle plus fin ou pour surcharger un preset.
+    const styleKey = typeof src.style === 'string' && src.style ? src.style : null;
+    const preset = styleKey ? MERMAID_STYLE_PRESETS[styleKey] : null;
+    if (styleKey && !preset) {
+        return res.status(400).json({ error: `Style "${styleKey}" inconnu. Styles disponibles : ${Object.keys(MERMAID_STYLE_PRESETS).join(', ')}. Voir GET /api/mermaid/styles.` });
+    }
+
+    const theme = preset
+        ? preset.theme
+        : (ALLOWED_MERMAID_THEMES.includes(String(src.theme)) ? String(src.theme) : 'default');
     const mermaidVersion = sanitizeMermaidVersion(src.mermaidVersion);
     const format = String(src.format || 'png').toLowerCase() === 'svg' ? 'svg' : 'png';
     const scale = Number(src.scale) || 3;
 
-    let themeVariables = null;
+    let themeVariables = preset && preset.themeVariables ? preset.themeVariables : null;
     if (src.themeVariables) {
         try {
-            themeVariables = typeof src.themeVariables === 'string' ? JSON.parse(src.themeVariables) : src.themeVariables;
-            if (typeof themeVariables !== 'object' || Array.isArray(themeVariables)) themeVariables = null;
+            const parsed = typeof src.themeVariables === 'string' ? JSON.parse(src.themeVariables) : src.themeVariables;
+            if (typeof parsed === 'object' && parsed && !Array.isArray(parsed)) {
+                // Fusionne par-dessus le preset s'il y en a un, pour permettre de
+                // surcharger juste quelques couleurs sans perdre le reste du style.
+                themeVariables = themeVariables ? { ...themeVariables, ...parsed } : parsed;
+            }
         } catch (e) {
             return res.status(400).json({ error: 'Le paramètre "themeVariables" doit être un JSON valide.' });
         }
     }
 
-    const bgInput = src.background != null ? String(src.background) : 'white';
+    const presetBg = preset ? preset.bg : MERMAID_THEME_BG[theme];
+    // Sans "background" explicite, un style nommé impose son propre fond
+    // (comme dans l'UI) ; sinon on garde le blanc par défaut historique.
+    const bgInput = src.background != null ? String(src.background) : (preset ? 'theme' : 'white');
     let background;
     if (bgInput === 'transparent') {
         background = null;
     } else if (bgInput === 'theme') {
-        background = MERMAID_THEME_BG[theme] || '#ffffff';
+        background = presetBg || '#ffffff';
     } else if (bgInput === 'white') {
         background = '#ffffff';
     } else if (SAFE_CSS_COLOR_RE.test(bgInput)) {
@@ -474,6 +495,13 @@ async function mermaidRenderHandler(req, res) {
     }
 
     const encoding = String(src.encoding || '').toLowerCase();
+
+    // Nom de fichier proposé au téléchargement — même logique de sanitation que /api/generate.
+    const rawFilename = typeof src.filename === 'string' && src.filename.trim() ? src.filename : 'diagram';
+    const safeFilename = rawFilename
+        .replace(/\.(png|svg)$/i, '')
+        .replace(/[^a-zA-Z0-9\-_. ]/g, '_')
+        .trim() || 'diagram';
 
     try {
         const result = await enqueuePdfGeneration(() =>
@@ -490,7 +518,7 @@ async function mermaidRenderHandler(req, res) {
         }
 
         res.setHeader('Content-Type', result.mimeType);
-        res.setHeader('Content-Disposition', `inline; filename="diagram.${format}"`);
+        res.setHeader('Content-Disposition', `inline; filename="${safeFilename}.${format}"`);
         res.setHeader('Content-Length', result.buffer.length);
         res.setHeader('Cache-Control', 'no-store');
         res.send(result.buffer);
@@ -525,6 +553,18 @@ app.get('/api/ai-status', (_req, res) => res.json({ available: !!process.env.OPE
 // long ou des caractères spéciaux. Protégé par MERMAID_API_KEY si défini.
 app.get('/api/mermaid/render', requireApiKey, mermaidRenderHandler);
 app.post('/api/mermaid/render', requireApiKey, mermaidRenderHandler);
+
+// Liste les styles nommés utilisables via ?style=... (mêmes presets que le
+// sélecteur de style de l'interface), pour qu'un agent puisse les découvrir.
+app.get('/api/mermaid/styles', (_req, res) => {
+    const styles = Object.entries(MERMAID_STYLE_PRESETS).map(([id, s]) => ({
+        id,
+        name: s.name,
+        theme: s.theme,
+        background: s.bg,
+    }));
+    res.json({ styles });
+});
 
 // ─── AI Layout Optimizer — proxy OpenRouter (modèles gratuits) ───────────────
 const FREE_MODELS = [
