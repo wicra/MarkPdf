@@ -4,11 +4,41 @@ const puppeteer = require('puppeteer');
 const { marked } = require('marked');
 const path = require('path');
 const fs = require('fs'); // Ajout pour sauvegarder le PDF temporairement
+const swaggerUi = require('swagger-ui-express');
+const openapiSpec = require('./openapi.json');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.use(express.json({ limit: '10mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+
+// ─── Documentation API (Swagger UI) ──────────────────────────────────────────
+app.get('/api/openapi.json', (_req, res) => res.json(openapiSpec));
+app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(openapiSpec, {
+    customSiteTitle: 'MarkPDF — Documentation API',
+}));
+
+// ─── API: CORS + clé optionnelle ─────────────────────────────────────────────
+// Permet d'appeler l'API depuis un autre outil/domaine (agents IA, scripts).
+// N'affecte pas les appels same-origin de l'UI (pas de credentials utilisés).
+const MERMAID_API_KEY = process.env.MERMAID_API_KEY || null;
+app.use('/api', (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-API-Key');
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    next();
+});
+// La clé (si configurée) ne protège que l'endpoint destiné aux appels externes,
+// pas les routes déjà utilisées en interne par l'UI (generate, pdf-preview, ai-*).
+function requireApiKey(req, res, next) {
+    if (!MERMAID_API_KEY) return next();
+    const provided = req.header('X-API-Key') || req.query.apiKey;
+    if (provided !== MERMAID_API_KEY) {
+        return res.status(401).json({ error: 'Clé API invalide ou manquante. Fournissez-la via le header X-API-Key.' });
+    }
+    next();
+}
 
 // ─── PDF styles ─────────────────────────────────────────────────────────────
 const PDF_STYLE = `
@@ -106,10 +136,72 @@ h2 { page-break-before: auto; }
 `;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+const ALLOWED_MERMAID_VERSIONS = ['9', '10', '11'];
+const MERMAID_THEME_BG = {
+    default: '#ffffff',
+    neutral: '#ffffff',
+    forest: '#ffffff',
+    base: '#ffffff',
+    dark: '#1f2020',
+};
+const ALLOWED_MERMAID_THEMES = Object.keys(MERMAID_THEME_BG);
+const SAFE_CSS_COLOR_RE = /^#[0-9a-fA-F]{3,8}$|^[a-zA-Z]{3,20}$/; // #rrggbb ou nom CSS (white, transparent...)
 
-function buildHtml(bodyHtml, title, templateCss, customCss, mermaidTheme = 'default', mermaidThemeVariables = null, mermaidVersion = '11') {
+function sanitizeMermaidVersion(v) {
+    return ALLOWED_MERMAID_VERSIONS.includes(String(v)) ? String(v) : '11';
+}
+
+// Config Mermaid partagée par tous les points de rendu serveur (PDF + endpoint
+// image standalone). useMaxWidth:false — sinon Mermaid contraint le SVG à la
+// largeur du viewport Puppeteer et rogne le texte/titres qui dépassent (même
+// cause que le bug d'export PNG côté client, cf. commit bb35048). Le SVG est
+// généré à sa taille réelle puis mis à l'échelle par la CSS (max-width:100%)
+// sans perte de contenu.
+function buildMermaidConfig(theme, themeVariables) {
+    const config = {
+        startOnLoad: false,
+        theme,
+        securityLevel: 'loose',
+        flowchart: { useMaxWidth: false, htmlLabels: true },
+        sequence: { useMaxWidth: false },
+        classDiagram: { useMaxWidth: false },
+        class: { useMaxWidth: false },
+        state: { useMaxWidth: false },
+        er: { useMaxWidth: false },
+        journey: { useMaxWidth: false },
+        gantt: { useMaxWidth: false },
+    };
+    if (themeVariables) config.themeVariables = themeVariables;
+    return config;
+}
+
+function mermaidCdnUrl(version) {
+    return `https://cdn.jsdelivr.net/npm/mermaid@${version}/dist/mermaid.min.js`;
+}
+
+// Charge Mermaid puis convertit les blocs ```mermaid et les rend, sur une page
+// déjà chargée via page.setContent(). NE PAS injecter mermaid.min.js comme
+// <script src> dans le HTML passé à setContent() : Chrome bloque silencieusement
+// les scripts cross-origin "parser-blocking" injectés via document.write (ce
+// que fait setContent en interne), ce qui laissait des diagrammes non rendus
+// ou incomplets sans la moindre erreur. page.addScriptTag() charge le script
+// comme un vrai <script> DOM et n'est pas concerné par cette restriction.
+async function renderMermaidDiagramsOnPage(page, { theme, themeVariables, mermaidVersion }) {
+    await page.addScriptTag({ url: mermaidCdnUrl(mermaidVersion) });
+    await page.evaluate((config) => {
+        document.querySelectorAll('pre code.language-mermaid').forEach(function (el) {
+            var div = document.createElement('div');
+            div.className = 'mermaid';
+            div.textContent = el.textContent;
+            el.closest('pre').replaceWith(div);
+        });
+        window.mermaid.initialize(config);
+        return window.mermaid.run();
+    }, buildMermaidConfig(theme, themeVariables));
+}
+
+function buildHtml(bodyHtml, title, templateCss, customCss) {
     const activeTemplateCss = templateCss || PDF_STYLE;
-    const themeVarsString = mermaidThemeVariables ? JSON.stringify(mermaidThemeVariables) : 'null';
 
     return `<!DOCTYPE html>
 <html lang="fr">
@@ -121,27 +213,6 @@ function buildHtml(bodyHtml, title, templateCss, customCss, mermaidTheme = 'defa
 </head>
 <body>
 ${bodyHtml}
-<script src="https://cdn.jsdelivr.net/npm/mermaid@${mermaidVersion}/dist/mermaid.min.js"></script>
-<script>
-    document.querySelectorAll('pre code.language-mermaid').forEach(function(el) {
-        var div = document.createElement('div');
-        div.className = 'mermaid';
-        div.textContent = el.textContent;
-        el.closest('pre').replaceWith(div);
-    });
-    const mermaidConfig = {
-        startOnLoad: true,
-        theme: '${mermaidTheme}',
-        securityLevel: 'loose',
-        flowchart: { useMaxWidth: true, htmlLabels: true },
-        sequence: { useMaxWidth: true },
-    };
-    const themeVars = ${themeVarsString};
-    if (themeVars) {
-        mermaidConfig.themeVariables = themeVars;
-    }
-    mermaid.initialize(mermaidConfig);
-</script>
 </body>
 </html>`;
 }
@@ -268,6 +339,167 @@ function storePdfPreview(pdfBuffer, filename) {
     return id;
 }
 
+// ─── Mermaid → Image (standalone, pour usage API / agents) ──────────────────
+// Rend un diagramme Mermaid seul en PNG/SVG via Puppeteer, à sa taille réelle
+// (useMaxWidth:false — même correctif que le crop PDF/PNG, cf. buildHtml et
+// downloadMermaidPng côté client) afin qu'aucun texte ne soit rogné.
+async function renderMermaidToImage({ code, theme, themeVariables, format, background, scale, mermaidVersion }) {
+    let page;
+    try {
+        const browser = await getBrowser();
+        browserUsageCount++;
+        page = await browser.newPage();
+        page.on('console', msg => { if (msg.type() === 'error') console.warn('[mermaid-render]', msg.text()); });
+
+        const shellHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8">
+<style>html,body{margin:0;padding:0;}</style>
+</head><body>
+<div class="mermaid" id="target"></div>
+</body></html>`;
+
+        await page.setContent(shellHtml, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+        // addScriptTag (pas de <script src> inline dans setContent — voir le
+        // commentaire de renderMermaidDiagramsOnPage : bloqué silencieusement
+        // par l'intervention "document.write" de Chrome sur les scripts
+        // cross-origin injectés via setContent).
+        await page.addScriptTag({ url: mermaidCdnUrl(mermaidVersion) });
+
+        const renderResult = await page.evaluate(async (code, config) => {
+            const target = document.getElementById('target');
+            target.textContent = code;
+            window.mermaid.initialize(config);
+            try {
+                await window.mermaid.run({ nodes: [target] });
+            } catch (e) {
+                return { error: e.message || String(e) };
+            }
+            return { ok: !!target.querySelector('svg') };
+        }, code, buildMermaidConfig(theme, themeVariables));
+
+        if (renderResult.error) throw new Error(renderResult.error);
+        if (!renderResult.ok) throw new Error('Rendu Mermaid échoué — SVG non généré (syntaxe invalide ?).');
+
+        const dims = await page.evaluate(() => {
+            const svg = document.querySelector('#target svg');
+            const vb = svg.viewBox && svg.viewBox.baseVal;
+            const rect = svg.getBoundingClientRect();
+            const width = (vb && vb.width > 0) ? vb.width : (rect.width || 800);
+            const height = (vb && vb.height > 0) ? vb.height : (rect.height || 600);
+            return { width: Math.ceil(width), height: Math.ceil(height) };
+        });
+
+        if (!dims.width || !dims.height) throw new Error('Dimensions du diagramme invalides.');
+        if (dims.width > 10000 || dims.height > 10000) {
+            throw new Error('Diagramme trop volumineux pour être exporté (max 10000px par dimension).');
+        }
+
+        if (format === 'svg') {
+            const svgString = await page.evaluate((bgColor) => {
+                const svg = document.querySelector('#target svg');
+                let s = new XMLSerializer().serializeToString(svg);
+                if (!s.includes('xmlns=')) s = s.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ');
+                if (!s.includes('xmlns:xlink')) s = s.replace('<svg ', '<svg xmlns:xlink="http://www.w3.org/1999/xlink" ');
+                s = s.replace(/@font-face\s*\{[^}]*\}/g, '');
+                if (bgColor) s = s.replace(/<svg([^>]*)>/, `<svg$1 style="background:${bgColor}">`);
+                return s;
+            }, background);
+            return { buffer: Buffer.from(svgString, 'utf-8'), mimeType: 'image/svg+xml', width: dims.width, height: dims.height };
+        }
+
+        // PNG — capture l'élément SVG au format réel, à l'échelle demandée
+        const safeScale = Math.min(Math.max(Number(scale) || 3, 1), 4);
+        await page.setViewport({
+            width: dims.width + 4,
+            height: dims.height + 4,
+            deviceScaleFactor: safeScale,
+        });
+        await page.evaluate((bgColor) => {
+            document.documentElement.style.background = bgColor || 'transparent';
+            document.body.style.background = bgColor || 'transparent';
+            document.body.style.margin = '0';
+        }, background);
+
+        const svgHandle = await page.$('#target svg');
+        const imgBuffer = await svgHandle.screenshot({ type: 'png', omitBackground: !background });
+
+        return { buffer: imgBuffer, mimeType: 'image/png', width: dims.width, height: dims.height };
+    } finally {
+        if (page) await page.close().catch(() => {});
+    }
+}
+
+async function mermaidRenderHandler(req, res) {
+    const src = req.method === 'GET' ? req.query : (req.body || {});
+    let code = typeof src.code === 'string' ? src.code : '';
+    // Nettoyer d'éventuelles balises ```mermaid ... ``` collées par erreur
+    code = code
+        .replace(/^[\s\S]*?```(?:mermaid)?[^\S\n]*\n/, '')
+        .replace(/\n[^\S\n]*```[^\S\n]*$/, '')
+        .trim();
+
+    if (!code) {
+        return res.status(400).json({ error: 'Le paramètre "code" (source Mermaid) est requis et ne peut pas être vide.' });
+    }
+    if (code.length > 20000) {
+        return res.status(400).json({ error: 'Diagramme trop volumineux (max 20 000 caractères).' });
+    }
+
+    const theme = ALLOWED_MERMAID_THEMES.includes(String(src.theme)) ? String(src.theme) : 'default';
+    const mermaidVersion = sanitizeMermaidVersion(src.mermaidVersion);
+    const format = String(src.format || 'png').toLowerCase() === 'svg' ? 'svg' : 'png';
+    const scale = Number(src.scale) || 3;
+
+    let themeVariables = null;
+    if (src.themeVariables) {
+        try {
+            themeVariables = typeof src.themeVariables === 'string' ? JSON.parse(src.themeVariables) : src.themeVariables;
+            if (typeof themeVariables !== 'object' || Array.isArray(themeVariables)) themeVariables = null;
+        } catch (e) {
+            return res.status(400).json({ error: 'Le paramètre "themeVariables" doit être un JSON valide.' });
+        }
+    }
+
+    const bgInput = src.background != null ? String(src.background) : 'white';
+    let background;
+    if (bgInput === 'transparent') {
+        background = null;
+    } else if (bgInput === 'theme') {
+        background = MERMAID_THEME_BG[theme] || '#ffffff';
+    } else if (bgInput === 'white') {
+        background = '#ffffff';
+    } else if (SAFE_CSS_COLOR_RE.test(bgInput)) {
+        background = bgInput;
+    } else {
+        return res.status(400).json({ error: 'Paramètre "background" invalide. Utilisez "white", "transparent", "theme" ou une couleur CSS (#rrggbb ou nom).' });
+    }
+
+    const encoding = String(src.encoding || '').toLowerCase();
+
+    try {
+        const result = await enqueuePdfGeneration(() =>
+            renderMermaidToImage({ code, theme, themeVariables, format, background, scale, mermaidVersion })
+        );
+
+        if (encoding === 'base64') {
+            return res.json({
+                image: `data:${result.mimeType};base64,${result.buffer.toString('base64')}`,
+                mimeType: result.mimeType,
+                width: result.width,
+                height: result.height,
+            });
+        }
+
+        res.setHeader('Content-Type', result.mimeType);
+        res.setHeader('Content-Disposition', `inline; filename="diagram.${format}"`);
+        res.setHeader('Content-Length', result.buffer.length);
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(result.buffer);
+    } catch (err) {
+        console.error('[mermaid-render] Erreur:', err);
+        res.status(422).json({ error: 'Erreur de rendu Mermaid : ' + (err.message || String(err)) });
+    }
+}
+
 // ─── Routes ───────────────────────────────────────────────────────────────────
 app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
 
@@ -286,6 +518,13 @@ app.get('/api/pdf-preview/:id', (req, res) => {
     res.send(entry.buffer);
 });
 app.get('/api/ai-status', (_req, res) => res.json({ available: !!process.env.OPENROUTER_API_KEY }));
+
+// ─── Mermaid → Image : endpoint public pensé pour les intégrations externes ──
+// (agents IA, scripts, outils tiers). GET pratique pour un embed markdown/HTML
+// direct (`![diagram](.../api/mermaid/render?code=...)`), POST pour du code
+// long ou des caractères spéciaux. Protégé par MERMAID_API_KEY si défini.
+app.get('/api/mermaid/render', requireApiKey, mermaidRenderHandler);
+app.post('/api/mermaid/render', requireApiKey, mermaidRenderHandler);
 
 // ─── AI Layout Optimizer — proxy OpenRouter (modèles gratuits) ───────────────
 const FREE_MODELS = [
@@ -402,8 +641,7 @@ app.post('/api/generate', async (req, res) => {
     }
 
     // Validate mermaidVersion — only allow known safe versions
-    const ALLOWED_MERMAID_VERSIONS = ['9', '10', '11'];
-    const safeMermaidVersion = ALLOWED_MERMAID_VERSIONS.includes(String(mermaidVersion)) ? String(mermaidVersion) : '11';
+    const safeMermaidVersion = sanitizeMermaidVersion(mermaidVersion);
 
     if (markdown.length > 5_000_000) {
         console.log('Contenu Markdown trop volumineux');
@@ -421,7 +659,7 @@ app.post('/api/generate', async (req, res) => {
 
             console.log('Conversion du Markdown en HTML...');
             const bodyHtml = marked.parse(markdown);
-            const fullHtml = buildHtml(bodyHtml, safeFilename, templateCss, customCss, mermaidTheme, mermaidThemeVariables, safeMermaidVersion);
+            const fullHtml = buildHtml(bodyHtml, safeFilename, templateCss, customCss);
 
             const browser = await getBrowser();
             browserUsageCount++;
@@ -433,14 +671,19 @@ app.post('/api/generate', async (req, res) => {
             });
 
             console.log('Chargement du contenu HTML dans la page...');
-            try {
-                await page.setContent(fullHtml, { waitUntil: 'networkidle0', timeout: 45_000 });
-            } catch (navErr) {
-                console.warn('Timeout networkidle0, repli sur load:', navErr.message);
-                await page.setContent(fullHtml, { waitUntil: 'load', timeout: 20_000 });
-            }
-
+            // 'domcontentloaded' plutôt que 'networkidle0' : ce dernier attend qu'il
+            // n'y ait plus AUCUNE requête réseau pendant 500ms, ce qui peut ne jamais
+            // arriver (polices Google Fonts...) et forçait un retry qui ré-injectait
+            // tout le HTML depuis zéro — remettant à zéro le rendu Mermaid en cours.
+            await page.setContent(fullHtml, { waitUntil: 'domcontentloaded', timeout: 30_000 });
             logMemory('HTML Content Set');
+
+            console.log('Chargement et rendu de Mermaid...');
+            await renderMermaidDiagramsOnPage(page, {
+                theme: mermaidTheme,
+                themeVariables: mermaidThemeVariables,
+                mermaidVersion: safeMermaidVersion,
+            });
 
             console.log('Attente du rendu des diagrammes Mermaid...');
             try {

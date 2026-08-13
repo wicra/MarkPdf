@@ -1,0 +1,269 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "MarkPDF API",
+    "version": "1.0.0",
+    "description": "API pour convertir du Markdown (+ diagrammes Mermaid) en PDF, et pour générer des images de diagrammes Mermaid seuls (PNG ou SVG).\n\nConçue pour être appelée depuis des outils tiers ou des agents IA (par exemple pour générer l'image d'un schéma Mermaid à insérer dans un rapport). L'endpoint le plus utile pour ce cas d'usage est `GET/POST /api/mermaid/render` : il renvoie directement l'image (ou, avec `encoding=base64`, un JSON contenant l'image encodée en base64, pratique pour la fournir telle quelle à un modèle multimodal).\n\nAucune authentification n'est requise par défaut. Si la variable d'environnement `MERMAID_API_KEY` est configurée côté serveur, l'endpoint `/api/mermaid/render` exige alors le header `X-API-Key`.",
+    "contact": { "name": "MarkPDF" },
+    "license": { "name": "MIT" }
+  },
+  "servers": [
+    { "url": "/", "description": "Serveur courant" }
+  ],
+  "tags": [
+    { "name": "Mermaid", "description": "Rendu de diagrammes Mermaid en image (PNG/SVG)" },
+    { "name": "PDF", "description": "Conversion Markdown + Mermaid vers PDF" },
+    { "name": "IA", "description": "Optimisation de layout Mermaid par IA (optionnel)" },
+    { "name": "Système", "description": "Santé du service" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "ApiKeyAuth": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key",
+        "description": "Requis uniquement si la variable d'environnement MERMAID_API_KEY est configurée côté serveur."
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": { "type": "string", "example": "Le paramètre \"code\" (source Mermaid) est requis et ne peut pas être vide." }
+        }
+      },
+      "MermaidRenderBase64Response": {
+        "type": "object",
+        "properties": {
+          "image": { "type": "string", "description": "Data URI base64 de l'image (data:image/png;base64,... ou data:image/svg+xml;base64,...)", "example": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA..." },
+          "mimeType": { "type": "string", "example": "image/png" },
+          "width": { "type": "integer", "example": 896 },
+          "height": { "type": "integer", "example": 142 }
+        }
+      }
+    },
+    "parameters": {
+      "code": {
+        "name": "code",
+        "in": "query",
+        "required": true,
+        "description": "Code source du diagramme Mermaid (max 20 000 caractères). Les balises ```mermaid ... ``` sont tolérées et retirées automatiquement.",
+        "schema": { "type": "string" },
+        "example": "flowchart LR\n  A[Début] --> B[Fin]"
+      },
+      "theme": {
+        "name": "theme",
+        "in": "query",
+        "description": "Thème Mermaid natif.",
+        "schema": { "type": "string", "enum": ["default", "neutral", "forest", "base", "dark"], "default": "default" }
+      },
+      "format": {
+        "name": "format",
+        "in": "query",
+        "description": "Format de l'image renvoyée.",
+        "schema": { "type": "string", "enum": ["png", "svg"], "default": "png" }
+      },
+      "background": {
+        "name": "background",
+        "in": "query",
+        "description": "Fond de l'image : \"white\", \"transparent\", \"theme\" (couleur associée au thème), ou une couleur CSS (#rrggbb ou nom).",
+        "schema": { "type": "string", "default": "white" }
+      },
+      "scale": {
+        "name": "scale",
+        "in": "query",
+        "description": "Facteur d'échelle pour le rendu PNG (1 à 4, plus élevé = plus net / plus lourd).",
+        "schema": { "type": "integer", "minimum": 1, "maximum": 4, "default": 3 }
+      },
+      "mermaidVersion": {
+        "name": "mermaidVersion",
+        "in": "query",
+        "description": "Version de Mermaid à utiliser pour le rendu.",
+        "schema": { "type": "string", "enum": ["9", "10", "11"], "default": "11" }
+      },
+      "themeVariables": {
+        "name": "themeVariables",
+        "in": "query",
+        "description": "JSON (sérialisé en chaîne pour une requête GET) de themeVariables Mermaid pour une personnalisation fine des couleurs.",
+        "schema": { "type": "string" },
+        "example": "{\"primaryColor\":\"#ffffff\"}"
+      },
+      "encoding": {
+        "name": "encoding",
+        "in": "query",
+        "description": "Mettre à \"base64\" pour recevoir un JSON avec l'image encodée en base64 au lieu du binaire brut (pratique pour la transmettre directement à un modèle multimodal).",
+        "schema": { "type": "string", "enum": ["base64"] }
+      }
+    }
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": ["Système"],
+        "summary": "Vérifier que le service est opérationnel",
+        "responses": {
+          "200": {
+            "description": "Service opérationnel",
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "status": { "type": "string", "example": "ok" } } } } }
+          }
+        }
+      }
+    },
+    "/api/mermaid/render": {
+      "get": {
+        "tags": ["Mermaid"],
+        "summary": "Rendre un diagramme Mermaid en image (via l'URL — pratique pour un embed markdown/HTML direct)",
+        "description": "Renvoie l'image binaire par défaut (utilisable directement comme `<img src=\"...\">` ou `![diagramme](...)`), ou un JSON en base64 si `encoding=base64`.\n\nExemple d'utilisation dans un rapport Markdown rédigé par un agent :\n`![Architecture](https://votre-domaine/api/mermaid/render?code=flowchart%20LR%0AA-->B&theme=default)`",
+        "security": [{ "ApiKeyAuth": [] }, {}],
+        "parameters": [
+          { "$ref": "#/components/parameters/code" },
+          { "$ref": "#/components/parameters/theme" },
+          { "$ref": "#/components/parameters/format" },
+          { "$ref": "#/components/parameters/background" },
+          { "$ref": "#/components/parameters/scale" },
+          { "$ref": "#/components/parameters/mermaidVersion" },
+          { "$ref": "#/components/parameters/themeVariables" },
+          { "$ref": "#/components/parameters/encoding" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Image générée (ou JSON base64 si encoding=base64)",
+            "content": {
+              "image/png": { "schema": { "type": "string", "format": "binary" } },
+              "image/svg+xml": { "schema": { "type": "string", "format": "binary" } },
+              "application/json": { "schema": { "$ref": "#/components/schemas/MermaidRenderBase64Response" } }
+            }
+          },
+          "400": { "description": "Paramètres invalides", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Clé API manquante ou invalide (si MERMAID_API_KEY est configurée)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "422": { "description": "Le code Mermaid fourni n'a pas pu être rendu (syntaxe invalide)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "post": {
+        "tags": ["Mermaid"],
+        "summary": "Rendre un diagramme Mermaid en image (via JSON — recommandé pour du code long ou avec caractères spéciaux)",
+        "description": "Mêmes paramètres que la version GET, transmis en JSON. C'est la méthode recommandée pour une intégration depuis un agent IA ou un script : envoyez le code Mermaid, récupérez l'image (ou son équivalent base64) et insérez-la directement dans votre document.",
+        "security": [{ "ApiKeyAuth": [] }, {}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["code"],
+                "properties": {
+                  "code": { "type": "string", "description": "Code source Mermaid (max 20 000 caractères)", "example": "flowchart LR\n  A[Début] --> B{Décision}\n  B -->|Oui| C[Fin]\n  B -->|Non| A" },
+                  "theme": { "type": "string", "enum": ["default", "neutral", "forest", "base", "dark"], "default": "default" },
+                  "format": { "type": "string", "enum": ["png", "svg"], "default": "png" },
+                  "background": { "type": "string", "default": "white", "description": "\"white\", \"transparent\", \"theme\", ou une couleur CSS" },
+                  "scale": { "type": "integer", "minimum": 1, "maximum": 4, "default": 3 },
+                  "mermaidVersion": { "type": "string", "enum": ["9", "10", "11"], "default": "11" },
+                  "themeVariables": { "type": "object", "description": "themeVariables Mermaid (objet JSON, pas besoin de le sérialiser en chaîne en POST)", "additionalProperties": true },
+                  "encoding": { "type": "string", "enum": ["base64"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Image générée (ou JSON base64 si encoding=base64)",
+            "content": {
+              "image/png": { "schema": { "type": "string", "format": "binary" } },
+              "image/svg+xml": { "schema": { "type": "string", "format": "binary" } },
+              "application/json": { "schema": { "$ref": "#/components/schemas/MermaidRenderBase64Response" } }
+            }
+          },
+          "400": { "description": "Paramètres invalides", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Clé API manquante ou invalide (si MERMAID_API_KEY est configurée)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "422": { "description": "Le code Mermaid fourni n'a pas pu être rendu (syntaxe invalide)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/generate": {
+      "post": {
+        "tags": ["PDF"],
+        "summary": "Convertir un document Markdown (+ blocs ```mermaid) en PDF",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["markdown"],
+                "properties": {
+                  "markdown": { "type": "string", "description": "Contenu Markdown source (max 5 Mo). Les blocs ```mermaid sont convertis en diagrammes.", "example": "# Titre\n\n```mermaid\nflowchart LR\nA-->B\n```" },
+                  "filename": { "type": "string", "default": "document" },
+                  "includeHeaderFooter": { "type": "boolean", "default": true },
+                  "templateCss": { "type": "string", "description": "CSS complet remplaçant le template PDF par défaut" },
+                  "customCss": { "type": "string", "description": "CSS additionnel appliqué par-dessus le template" },
+                  "footerTemplate": { "type": "string" },
+                  "headerTemplate": { "type": "string" },
+                  "mermaidTheme": { "type": "string", "enum": ["default", "neutral", "forest", "base", "dark"], "default": "default" },
+                  "mermaidThemeVariables": { "type": "object", "additionalProperties": true },
+                  "mermaidVersion": { "type": "string", "enum": ["9", "10", "11"], "default": "11" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "PDF généré",
+            "headers": {
+              "X-PDF-Preview-Id": { "schema": { "type": "string" }, "description": "Identifiant pour prévisualiser le PDF inline via /api/pdf-preview/:id (expire après 5 minutes)" }
+            },
+            "content": { "application/pdf": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "400": { "description": "Markdown vide ou trop volumineux", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "500": { "description": "Erreur lors de la génération", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/pdf-preview/{id}": {
+      "get": {
+        "tags": ["PDF"],
+        "summary": "Récupérer un PDF généré récemment (aperçu inline, liens cliquables)",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "Valeur de l'en-tête X-PDF-Preview-Id renvoyée par /api/generate" }
+        ],
+        "responses": {
+          "200": { "description": "PDF", "content": { "application/pdf": { "schema": { "type": "string", "format": "binary" } } } },
+          "404": { "description": "PDF expiré ou introuvable (TTL 5 minutes)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/ai-status": {
+      "get": {
+        "tags": ["IA"],
+        "summary": "Indique si l'optimisation de layout par IA est configurée",
+        "responses": {
+          "200": { "description": "Statut", "content": { "application/json": { "schema": { "type": "object", "properties": { "available": { "type": "boolean" } } } } } }
+        }
+      }
+    },
+    "/api/ai-optimize": {
+      "post": {
+        "tags": ["IA"],
+        "summary": "Optimiser automatiquement la disposition d'un diagramme Mermaid (nécessite OPENROUTER_API_KEY côté serveur)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "type": "object", "required": ["code"], "properties": { "code": { "type": "string", "description": "Code Mermaid à optimiser (max 20 000 caractères)" } } }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Code Mermaid optimisé",
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "optimized": { "type": "string" }, "model": { "type": "string" } } } } }
+          },
+          "400": { "description": "Code vide ou trop volumineux", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "502": { "description": "Tous les modèles IA indisponibles", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "503": { "description": "IA non configurée sur ce serveur", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    }
+  }
+}
